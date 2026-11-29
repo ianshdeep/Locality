@@ -1,0 +1,109 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc(uid) {
+      return get(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function isCustomer() {
+      return signedIn()
+        && userDoc(request.auth.uid).data.role == 'customer';
+    }
+
+    function isProvider() {
+      return signedIn()
+        && userDoc(request.auth.uid).data.role == 'provider';
+    }
+
+    function validCoordinates(data) {
+      return data.latitude is number
+        && data.longitude is number
+        && data.latitude >= -90
+        && data.latitude <= 90
+        && data.longitude >= -180
+        && data.longitude <= 180;
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.uid == uid
+        && request.resource.data.role in ['customer', 'provider'];
+
+      allow update: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.role == resource.data.role;
+
+      allow delete: if false;
+    }
+
+    match /providers/{serviceId} {
+      // Signed-in customers and providers can discover service listings.
+      allow read: if signedIn();
+
+      allow create: if isProvider()
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.businessName is string
+        && request.resource.data.category is string
+        && request.resource.data.locality is string
+        && request.resource.data.phone is string
+        && validCoordinates(request.resource.data);
+
+      allow update: if signedIn()
+        && resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'businessName',
+          'category',
+          'locality',
+          'description',
+          'phone',
+          'imageUrl',
+          'imageUrls',
+          'latitude',
+          'longitude'
+        ])
+        && validCoordinates(request.resource.data);
+
+      allow delete: if isProvider()
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /bookings/{bookingId} {
+      allow create: if isCustomer()
+        && request.resource.data.customerId == request.auth.uid
+        && request.resource.data.customerName is string
+        && request.resource.data.customerPhone is string
+        && request.resource.data.customerAddress is string
+        && request.resource.data.customerCity is string
+        && request.resource.data.status == 'new'
+        && request.resource.data.serviceId is string
+        && exists(/databases/$(database)/documents/providers/$(request.resource.data.serviceId))
+        && get(/databases/$(database)/documents/providers/$(request.resource.data.serviceId)).data.ownerId == request.resource.data.providerId;
+
+      allow read: if signedIn()
+        && (resource.data.customerId == request.auth.uid
+          || resource.data.providerId == request.auth.uid);
+
+      // Providers can update status only; customers can cancel their own request.
+      allow update: if signedIn()
+        && request.resource.data.customerId == resource.data.customerId
+        && request.resource.data.providerId == resource.data.providerId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && ((resource.data.providerId == request.auth.uid
+              && request.resource.data.status in ['accepted', 'rejected', 'completed'])
+            || (resource.data.customerId == request.auth.uid
+              && request.resource.data.status == 'cancelled'));
+
+      allow delete: if false;
+    }
+  }
+}
